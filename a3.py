@@ -47,20 +47,14 @@ def convolveImage(inputImage: wp.array3d(dtype=wp.float32), weights: wp.array2d(
     height = inputImage.shape[0]
     width = inputImage.shape[1]
 
-    # TODO: weighted sum over the (2*radius+1) x (2*radius+1) neighbourhood
-    #   for di in range(-radius, radius + 1):
-    #       for dj in range(-radius, radius + 1):
-    #           row = reflectIndex(i + di, height)
-    #           col = reflectIndex(j + dj, width)
-    #           acc += weights[di + radius, dj + radius] * inputImage[row, col, k]
-
+    # weighted sum over the (2*radius+1) x (2*radius+1) neighbourhood, reflected indexing at the borders (L16 Option 3)
     acc = float(0.0)
 
     for di in range(-radius, radius + 1):
         for dj in range(-radius, radius + 1):
             row = reflectIndex(i + di, height)
             col = reflectIndex(j + dj, width)
-            acc += weights[di + radius, dj + radius] * inputImage[row, col, k] #3 Apply the filter to the image
+            acc += weights[di + radius, dj + radius] * inputImage[row, col, k]
 
 
     outputImage[i, j, k] = acc # write to output buffer
@@ -96,7 +90,8 @@ def printUsage():
     print("  param     k for sharpening, sigma for noise removal")
 
 def checkArgs(argv):
-    # TODO: validate the command-line arguments
+    # Validates: 5 arguments, algType -s/-n, kernSize positive odd int, param float (sigma > 0 for -n)
+    # On error: prints usage and exits with 1
 
     if len(argv) != 6:
         printUsage()
@@ -112,14 +107,11 @@ def checkArgs(argv):
         kernSize = int(argv[2])
         if kernSize <= 0 or kernSize % 2 == 0:
             raise ValueError
-    except ValueError:
-        printUsage()
-        sys.exit(1)
 
-    try:
         param = float(argv[3])
         if algType == "-n" and param <= 0:
             raise ValueError
+    
     except ValueError:
         printUsage()
         sys.exit(1)
@@ -129,15 +121,6 @@ def checkArgs(argv):
 
     return algType, kernSize, param, inFileName, outFileName
 
-    
-
-    #   - exactly 5 arguments after the program name
-    #   - algType is "-s" or "-n"
-    #   - kernSize is an int, positive and odd
-    #   - param is a float (sigma must be > 0 for -n)
-    # On error: printUsage() and sys.exit(1)
-    # Returns: algType, kernSize, param, inFileName, outFileName
-
 def makeMeanWeights(kernSize):
     # Returns: NumPy float32 array of shape (kernSize, kernSize)
     mean = 1.0 / (kernSize * kernSize)
@@ -146,20 +129,19 @@ def makeMeanWeights(kernSize):
     return np.full(dimension, mean, dtype=np.float32)
 
 def makeGaussianWeights(kernSize, sigma):
-    # TODO: w(i, j) = exp(-(i^2 + j^2) / (2 * sigma^2)) for i, j in [-radius, radius]
+    # w(i, j) = exp(-(i^2 + j^2) / (2 * sigma^2)) for i, j in [-radius, radius]
     #       then normalize so the weights sum to 1   (L16 kernel normalization, L17)
     # Returns: NumPy float32 array of shape (kernSize, kernSize)
 
     w = np.zeros((kernSize, kernSize), dtype=np.float32)
-    dimension = (kernSize, kernSize)
 
     for i in range(kernSize):
         for j in range(kernSize):
             # We reference 0,0 as the origin in this assignment
-            # Comute the offset from the current indice to the center of the kernel... 0,0
+            # Compute the offset from the current index to the center of the kernel... 0,0
             x = i - kernSize // 2
             y = j - kernSize // 2
-            
+
             w[i, j] = np.exp(-(x**2 + y**2) / (2 * sigma**2))
 
     w = w / np.sum(w) # normalise
@@ -169,7 +151,7 @@ def makeGaussianWeights(kernSize, sigma):
 def sharpenImage(image: wp.array3d(dtype=wp.float32), kernSize, scale) -> wp.array3d(dtype=wp.float32):
     blurImage = wp.zeros_like(image) 
     outputImage = wp.zeros_like(image)
-    
+
     # Get inputs for blur step
     radius = kernSize // 2
     weights = wp.array(makeMeanWeights(kernSize), dtype=wp.float32, device=device)
@@ -180,7 +162,6 @@ def sharpenImage(image: wp.array3d(dtype=wp.float32), kernSize, scale) -> wp.arr
     return outputImage
 
 def denoiseImage(image: wp.array3d(dtype=wp.float32), kernSize, sigma) -> wp.array3d(dtype=wp.float32):
-
     radius = kernSize // 2
     weights = wp.array(makeGaussianWeights(kernSize, sigma), dtype=wp.float32, device=device)
     outputImage = wp.zeros_like(image)
@@ -188,9 +169,6 @@ def denoiseImage(image: wp.array3d(dtype=wp.float32), kernSize, sigma) -> wp.arr
     wp.launch(kernel=convolveImage, dim=image.shape, inputs=[image, weights, radius], outputs=[outputImage], device=device)
 
     return outputImage
-
-
-
 
 
 # ---------------------------------------------------------------------------
@@ -212,30 +190,30 @@ def main():
         print(f"Error: Unsupported image mode '{image.mode}'")
         sys.exit(1)
 
-    # 3. Convert the PIL image into a NumPy array (add a channel axis for greyscale)
-    #    Everything is standardized to 3 dimensions so one kernel handles L, RGB and RGBA
+    # Convert the PIL image into a NumPy array (add a channel axis for greyscale)
+    # Everything is standardized to 3 dimensions so one kernel handles L, RGB and RGBA
     npInData = np.asarray(image, dtype=np.float32)
     if npInData.ndim == 2:
         npInData = npInData[:, :, np.newaxis]
 
-    # 4. Convert the NumPy array into a Warp array
+    # Convert the NumPy array into a Warp array
     inWarpImage = wp.array(npInData, dtype=wp.float32, device=device)
 
-    # 5-6. Create the output array and launch the kernel(s)
+    # Create the output array and launch the kernel(s)
     if algType == "-s":
         outWarpImage = sharpenImage(inWarpImage, kernSize, param)
     else:
         outWarpImage = denoiseImage(inWarpImage, kernSize, param)
 
-    # 7. Convert the output Warp array to NumPy (drop the dummy axis for greyscale)
+    # Convert the output Warp array to NumPy (drop the dummy axis for greyscale)
     npOutData = outWarpImage.numpy()
     if image.mode == "L":
         npOutData = npOutData[:, :, 0]
 
-    # 8. Create a PIL image (clip - unsharp masking overshoots 0..255)
+    # Create a PIL image (clip - unsharp masking overshoots 0..255)
     imageOut = Image.fromarray(np.uint8(np.clip(np.rint(npOutData), 0, 255)), mode=image.mode)
 
-    # 9. Save the image to disk
+    # Save the image to disk
     imageOut.save(outFileName)
 
 
