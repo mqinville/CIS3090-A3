@@ -72,7 +72,8 @@ Only RGBA has a channel 3, so L and RGB are unaffected (L18 s19).
 - Purely per-cell: no neighbourhood reads.
 
 ### Host wrappers
-- `sharpenImage(image, kernSize, scale)`: launch 1 `convolveImage` with mean weights into
+- `sharpenImage(image, kernSize, scale)`: launch 1 `convolveImage` with Gaussian weights
+  (sigma = (kernSize - 1) / 6, see section 4) into
   `blurImage`; launch 2 `unsharpMask`. Two launches because every thread's unsharp step needs
   the blurred value at its own pixel, and that blur reads neighbours; splitting the launches
   guarantees the whole blurred image is finished before any thread uses it (launch boundary
@@ -88,7 +89,7 @@ Only RGBA has a channel 3, so L and RGB are unaffected (L18 s19).
 
 | Function | Formula | Notes |
 |---|---|---|
-| `makeMeanWeights(kernSize)` | every weight = 1 / kernSize^2 | box / mean filter (L16 s12, L17 s22-24) |
+| (sharpenImage sigma) | sigma = (kernSize - 1) / 6 | Inverts the 2[3 sigma] + 1 sizing rule (L17 s28), so `param` stays k. kernSize 1 gives sigma 0, so `sharpenImage` uses the 1x1 identity weight [[1.0]] instead of calling `makeGaussianWeights` |
 | `makeGaussianWeights(kernSize, sigma)` | w(x, y) = exp(-(x^2 + y^2) / (2 sigma^2)), x, y = offset from centre (`i - kernSize // 2`) | then divided by `np.sum(w)` so weights sum to 1 (L16 s12, L17 s28-29) |
 
 - The course ties size to sigma: i, j = -[3 sigma] .. [3 sigma] (L17 s28), so size = 2[3 sigma] + 1
@@ -135,12 +136,14 @@ Course context:
 ## 6. Algorithm notes (L17)
 
 - Unsharp masking: g = f - S(f) (s10), f_UM = f + k g (s11). The slides do not fix S(f); the
-  code uses the mean/box filter (s22-24) of size kernSize.
+  code uses a Gaussian filter (s28-29) of size kernSize with sigma = (kernSize - 1) / 6. Note
+  kernSize 3 gives sigma 1/3: centre weight about 0.96, so 3x3 sharpening is almost a no-op.
 - Reasonable k is 0.2 to 0.7 (s11); k > 1 is a "high-boost" filter (s9). The program accepts
   any float k (including 0 or negative).
 - Overshoot at edges (s17-18) is why the output is clipped (L18 s16).
 - `kernSize = 1` makes S(f) = f, so g = 0 and sharpening returns the input unchanged
-  (output/b17_g_k1.png is byte-identical to images/b17_g.png).
+  (output/b17_g_k1.png has the same pixels as images/b17_g.png; the file bytes differ only
+  because of PNG re-encoding).
 - Noise removal: Gaussian chosen; median (s35-38) was the allowed alternative.
 - Colour: each channel is filtered independently (L16 s3, L18 s18); alpha is skipped (L18 s19).
 

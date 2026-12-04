@@ -6,7 +6,7 @@
 #
 #   algType    -s (sharpen, unsharp masking) or -n (noise removal, Gaussian filter)
 #   kernSize   positive, odd kernel size (3 for 3x3, 5 for 5x5, ...)
-#   param      -s: scaling constant k     -n: Gaussian sigma (> 0)
+#   param      -s: scaling constant k (blur is Gaussian, sigma = (kernSize - 1) / 6)     -n: Gaussian sigma (> 0)
 #   inFileName  input image  (PIL mode L, RGB or RGBA)
 #   outFileName output image (same mode as the input)
 #
@@ -121,13 +121,6 @@ def checkArgs(argv):
 
     return algType, kernSize, param, inFileName, outFileName
 
-def makeMeanWeights(kernSize):
-    # Returns: NumPy float32 array of shape (kernSize, kernSize)
-    mean = 1.0 / (kernSize * kernSize)
-    dimension = (kernSize, kernSize)
-
-    return np.full(dimension, mean, dtype=np.float32)
-
 def makeGaussianWeights(kernSize, sigma):
     # w(i, j) = exp(-(i^2 + j^2) / (2 * sigma^2)) for i, j in [-radius, radius]
     #       then normalize so the weights sum to 1   (L16 kernel normalization, L17)
@@ -152,9 +145,15 @@ def sharpenImage(image: wp.array3d(dtype=wp.float32), kernSize, scale) -> wp.arr
     blurImage = wp.zeros_like(image) 
     outputImage = wp.zeros_like(image)
 
-    # Get inputs for blur step
+    # Get inputs for blur step: Gaussian S(f), kernel spans +-3 sigma so sigma = (kernSize - 1) / 6 (L17 s28)
     radius = kernSize // 2
-    weights = wp.array(makeMeanWeights(kernSize), dtype=wp.float32, device=device)
+    sigma = (kernSize - 1) / 6.0
+    if kernSize == 1:
+        # sigma = 0 would divide by zero; a 1x1 blur is the identity
+        weightValues = np.ones((1, 1), dtype=np.float32)
+    else:
+        weightValues = makeGaussianWeights(kernSize, sigma)
+    weights = wp.array(weightValues, dtype=wp.float32, device=device)
 
     wp.launch(convolveImage, dim=image.shape, inputs=[image, weights, radius], outputs=[blurImage], device=device)
     wp.launch(unsharpMask, dim=image.shape, inputs=[image, blurImage, scale], outputs=[outputImage], device=device)
