@@ -25,12 +25,14 @@ device = "cpu"
 
 @wp.func
 def reflectIndex(index: int, size: int) -> int:
-    if index < 0:
-        return -index - 1
-    if index >= size:
-        return 2 * size - index - 1
-    
-    return wp.clamp(index, 0, size - 1)
+    reflected = index
+    if reflected < 0:
+        reflected = -reflected - 1
+    if reflected >= size:
+        reflected = 2 * size - reflected - 1
+
+    # safety net for radii larger than the image
+    return wp.clamp(reflected, 0, size - 1)
 
 @wp.kernel
 def convolveImage(inputImage: wp.array3d(dtype=wp.float32), weights: wp.array2d(dtype=wp.float32), radius: int, outputImage: wp.array3d(dtype=wp.float32)):
@@ -52,7 +54,7 @@ def convolveImage(inputImage: wp.array3d(dtype=wp.float32), weights: wp.array2d(
     #           col = reflectIndex(j + dj, width)
     #           acc += weights[di + radius, dj + radius] * inputImage[row, col, k]
 
-    acc = inputImage[i, j, k]
+    acc = float(0.0)
 
     for di in range(-radius, radius + 1):
         for dj in range(-radius, radius + 1):
@@ -170,20 +172,20 @@ def sharpenImage(image: wp.array3d(dtype=wp.float32), kernSize, scale) -> wp.arr
     
     # Get inputs for blur step
     radius = kernSize // 2
-    weights = wp.array2d(makeMeanWeights(radius), dtype = wp.float32, device = device)
+    weights = wp.array(makeMeanWeights(kernSize), dtype=wp.float32, device=device)
 
-    wp.launch(convolveImage, inputs=[image, weights, radius], outputs=blurImage, device=device)
-    wp.launch(unsharpMask, inputs=[image, blurImage, scale], outputs=outputImage, device=device)
+    wp.launch(convolveImage, dim=image.shape, inputs=[image, weights, radius], outputs=[blurImage], device=device)
+    wp.launch(unsharpMask, dim=image.shape, inputs=[image, blurImage, scale], outputs=[outputImage], device=device)
 
     return outputImage
 
 def denoiseImage(image: wp.array3d(dtype=wp.float32), kernSize, sigma) -> wp.array3d(dtype=wp.float32):
 
     radius = kernSize // 2
-    weights = wp.array2d(makeGaussianWeights(kernSize, sigma), dtype = wp.float32)
+    weights = wp.array(makeGaussianWeights(kernSize, sigma), dtype=wp.float32, device=device)
     outputImage = wp.zeros_like(image)
 
-    wp.launch(kernel=convolveImage, inputs=[image, weights, radius], outputs=outputImage, device=device)
+    wp.launch(kernel=convolveImage, dim=image.shape, inputs=[image, weights, radius], outputs=[outputImage], device=device)
 
     return outputImage
 
@@ -200,47 +202,41 @@ def main():
     SUPPORTED_MODES = ["L", "RGB", "RGBA"]
 
     # Load the image
-    image = Image.open(inFileName)   
-        
-    # TODO: handle a file that can't be opened)
+    try:
+        image = Image.open(inFileName)
+    except (FileNotFoundError, OSError):
+        print(f"Error: Could not open image '{inFileName}'")
+        sys.exit(1)
 
     if image.mode not in SUPPORTED_MODES:
         print(f"Error: Unsupported image mode '{image.mode}'")
         sys.exit(1)
 
-    # TODO: check image.mode
-    if image.mode == "L":
-        npOutData = npOutData[:, :, 0] # give it 3 chnanels so we jst have to work with one kernel
-    
-
-
-    # 3. Convert the PIL image into a NumPy array (add a channel axis for greyscale) - Standardiz everything to 3 channels and just use a 3 channel kernel
+    # 3. Convert the PIL image into a NumPy array (add a channel axis for greyscale)
+    #    Everything is standardized to 3 dimensions so one kernel handles L, RGB and RGBA
     npInData = np.asarray(image, dtype=np.float32)
     if npInData.ndim == 2:
         npInData = npInData[:, :, np.newaxis]
 
-    # Convert th numpy array to a valid warp array for gpu
-
-
-
-
     # 4. Convert the NumPy array into a Warp array
-    # TODO: inWarpImage = wp.array(npInData, dtype=wp.float32, device=device)
+    inWarpImage = wp.array(npInData, dtype=wp.float32, device=device)
 
     # 5-6. Create the output array and launch the kernel(s)
-    # TODO: if algType == "-s": outWarpImage = sharpenImage(inWarpImage, kernSize, param)
-    #       else:               outWarpImage = denoiseImage(inWarpImage, kernSize, param)
+    if algType == "-s":
+        outWarpImage = sharpenImage(inWarpImage, kernSize, param)
+    else:
+        outWarpImage = denoiseImage(inWarpImage, kernSize, param)
 
     # 7. Convert the output Warp array to NumPy (drop the dummy axis for greyscale)
-    # TODO: npOutData = outWarpImage.numpy()
-    #       if image.mode == "L": npOutData = npOutData[:, :, 0]
+    npOutData = outWarpImage.numpy()
+    if image.mode == "L":
+        npOutData = npOutData[:, :, 0]
 
     # 8. Create a PIL image (clip - unsharp masking overshoots 0..255)
-    # TODO: imageOut = Image.fromarray(np.uint8(np.clip(np.rint(npOutData), 0, 255)))
-    #       make sure imageOut.mode matches image.mode
+    imageOut = Image.fromarray(np.uint8(np.clip(np.rint(npOutData), 0, 255)), mode=image.mode)
 
     # 9. Save the image to disk
-    # TODO: imageOut.save(outFileName)
+    imageOut.save(outFileName)
 
 
 if __name__ == "__main__":
